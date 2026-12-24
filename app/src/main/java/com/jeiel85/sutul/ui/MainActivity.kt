@@ -14,6 +14,8 @@ import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.background
 import androidx.compose.foundation.gestures.awaitEachGesture
 import androidx.compose.foundation.gestures.awaitFirstDown
+import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.verticalScroll
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.lazy.grid.GridCells
 import androidx.compose.foundation.lazy.grid.GridItemSpan
@@ -57,6 +59,7 @@ import androidx.core.content.edit
 import com.jeiel85.sutul.core.Motif
 import com.jeiel85.sutul.core.Stitching
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.withContext
 import kotlin.math.abs
 import kotlin.math.floor
@@ -80,7 +83,7 @@ class MainActivity : ComponentActivity() {
             LaunchedEffect(hour) { (if (hour.ground.luminance() < .4f) SystemBarStyle.dark(0) else SystemBarStyle.light(0, 0)).let { enableEdgeToEdge(it, it) } }
             MaterialTheme(lightColorScheme(primary = hour.ink, surface = hour.ground, onSurface = hour.ink)) {
                 Box(Modifier.fillMaxSize().background(hour.ground)) {
-                    if (album) Album(number - 1, hour) { album = false }
+                    if (album) Album(if (stitching.done) number else number - 1, hour) { album = false }
                     else key(number) {
                         Play(stitching, sound, on, { on = !on; sp.edit { putBoolean("sound", on) } }, { sp.edit { putString("log", it) } }, { album = true }) {
                             sp.edit { putInt("motif", number + 1); putString("log", "") }; number++
@@ -107,6 +110,8 @@ private fun Play(stitching: Stitching, sound: Sound, soundOn: Boolean, setSound:
     var finished by remember { mutableStateOf(stitching.done) }
     // Whether a touch stitches, or marks a cell as one to leave empty.
     var marking by remember { mutableStateOf(false) }
+    var asking by remember { mutableStateOf(false) }
+    LaunchedEffect(asking) { if (asking) { delay(3000); asking = false } }
     val flies = remember { ArrayList<Fly>() }
 
     fun changed(what: Int) {
@@ -119,7 +124,7 @@ private fun Play(stitching: Stitching, sound: Sound, soundOn: Boolean, setSound:
         val px = LocalDensity.current.density
         val w = constraints.maxWidth.toFloat(); val h = constraints.maxHeight.toFloat()
         val wide = w > h; val bar = 60 * px; val gap = 20 * px
-        val area = if (wide) Rect(gap, bar, w * .56f, h - gap) else Rect(gap, bar + gap / 2, w - gap, h - 210 * px)
+        val area = if (wide) Rect(gap, bar, w * .56f, h - bar) else Rect(gap, bar + gap / 2, w - gap, h - 210 * px)
         // Room for as many clue numbers as a line can have, so that every motif of one size sits in the same place.
         val band = (m.size + 1) / 2 * BAND; val all = m.size + band
         // A split screen can be lower than the bars; the hoop is then small, never of no size.
@@ -146,10 +151,16 @@ private fun Play(stitching: Stitching, sound: Sound, soundOn: Boolean, setSound:
                 // The first cell decides what the whole stroke does: put in or take out; and only cells like the first one are changed.
                 val was = stitching.at(last); val mine = if (marking) Stitching.MARK else Stitching.STITCH; val want = if (was == mine) Stitching.NONE else mine
                 if (stitching.put(last, want)) changed(want)
+                var at = down.position
                 while (true) {
                     val change = awaitPointerEvent().changes.firstOrNull { it.id == down.id } ?: break
-                    val cell = cellAt(change.position)
-                    if (cell != null && cell != last) { last = cell; if (stitching.at(cell) == was && stitching.put(cell, want)) changed(want) }
+                    // A fast finger skips cells between two reports, so the line between them is walked in half-cell steps.
+                    val steps = ((change.position - at).getDistance() / (c * .5f)).toInt().coerceIn(1, 60)
+                    for (k in 1..steps) {
+                        val cell = cellAt(at + (change.position - at) * (k / steps.toFloat()))
+                        if (cell != null && cell != last) { last = cell; if (stitching.at(cell) == was && stitching.put(cell, want)) changed(want) }
+                    }
+                    at = change.position
                     change.consume()
                     if (!change.pressed) break
                 }
@@ -169,14 +180,15 @@ private fun Play(stitching: Stitching, sound: Sound, soundOn: Boolean, setSound:
         if (!finished) Row(Modifier.align(Alignment.BottomCenter).fillMaxWidth().height(60.dp).padding(horizontal = 16.dp), verticalAlignment = Alignment.CenterVertically) {
             Tool(if (marking) Icons.Outlined.Close else Icons.Outlined.Edit, if (marking) "지금은 빈칸 표시. 수놓기로 바꾸기" else "지금은 수놓기. 빈칸 표시로 바꾸기", room.ink) { marking = !marking; sound.tok(.15f) }
             Text(
-                if (marking) "비워 둘 칸에 점을 찍어요" else if (m.number < 3) "숫자는 그 줄에 이어서 놓을 땀 수예요" else if (m.number < 6) "숫자가 여럿이면 사이를 한 칸 넘게 띄워요" else "수를 놓아요",
+                if (asking) "한 번 더 누르면 모두 풀려요" else if (marking) "비워 둘 칸에 점을 찍어요" else if (m.number < 3) "숫자는 그 줄에 이어서 놓을 땀 수예요" else if (m.number < 6) "숫자가 여럿이면 사이를 한 칸 넘게 띄워요" else "수를 놓아요",
                 Modifier.weight(1f).padding(start = 4.dp), color = room.ink,
             )
-            Tool(Icons.Outlined.Refresh, "모두 풀기", room.ink) { if (stitching.log.any { it != '0' }) { stitching.clear(); changed(Stitching.NONE) } }
+            // A whole motif is too much to lose to a slip of the finger: the first tap asks, the second undoes.
+            Tool(Icons.Outlined.Refresh, if (asking) "한 번 더 누르면 모두 풀려요" else "모두 풀기", room.ink) { if (stitching.log.any { it != '0' }) { if (asking) { stitching.clear(); changed(Stitching.NONE) }; asking = !asking } }
             Tool(Icons.Outlined.Lightbulb, "한 칸 알려 주기", room.ink) { val before = stitching.stitches; if (stitching.hint()) changed(if (stitching.stitches > before) Stitching.STITCH else Stitching.MARK) }
         }
         AnimatedVisibility(finished, Modifier.align(if (wide) Alignment.CenterEnd else Alignment.BottomCenter).fillMaxWidth(if (wide) .42f else 1f), enter = slideInVertically { it / 2 } + fadeIn()) {
-            Column(Modifier.padding(24.dp)) {
+            Column(Modifier.verticalScroll(rememberScrollState()).padding(24.dp)) {
                 Text("${stitching.stitches}땀으로\n무늬를 다 놓았어요", color = room.ink, fontSize = 30.sp, lineHeight = 40.sp, fontWeight = FontWeight.Bold)
                 Text(WORDS[m.number % WORDS.size], Modifier.padding(top = 8.dp, bottom = 20.dp), color = room.ink, fontSize = 16.sp)
                 Button(next, Modifier.widthIn(max = 360.dp).fillMaxWidth().height(56.dp), shape = RoundedCornerShape(28.dp), colors = ButtonDefaults.buttonColors(room.ink, room.ground)) { Text("다음 수틀로", fontSize = 17.sp, fontWeight = FontWeight.Bold) }

@@ -72,7 +72,7 @@ tap(mode); tap(cell(12)); tap(mode)
 drag(cell(2), cell(22), 700); check(cells() == "00100" + "11111" + "00200" + "00100" + "00100", "a drag down a column stitched the empty cells and left the stitched and the marked ones")
 drag(cell(9), cell(5), 700); check(cells() == "00100" + "00000" + "00200" + "00100" + "00100", "a drag that began on a stitch took the row out again")
 shot("2-stitching"); before = cells(); start(); check(cells() == before, "the stitches are still there after a restart")
-tap(again); check(cells() == none, "everything was undone")
+tap(again); check(cells() == before, "one tap on undo-all only asks"); tap(again); check(cells() == none, "a second tap undid everything")
 for _ in range(40):
     if "다음 수틀로" in screen(): break
     tap(bulb)  # never a tap more: the button to the next hoop comes up under the bulb
